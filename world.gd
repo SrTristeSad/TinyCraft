@@ -11,6 +11,8 @@ var edits: Dictionary = {}
 var player := Vector2(16, 16)
 var camera := Camera2D.new()
 var center := Vector2i(999999, 999999)
+var inventory: Dictionary = {"wood": 0, "stone": 0}
+var hud := Label.new()
 var dirty := false
 var save_elapsed := 0.0
 
@@ -22,6 +24,14 @@ func _ready() -> void:
 	camera.position = player
 	camera.make_current()
 	refresh_chunks()
+	var overlay := CanvasLayer.new()
+	add_child(overlay)
+	overlay.add_child(hud)
+	hud.position = Vector2(16, 16)
+	update_hud()
+
+func update_hud() -> void:
+	hud.text = "Madeira: %d | Pedra: %d\nEsquerdo: coletar | Direito: construir (2 madeira)" % [inventory["wood"], inventory["stone"]]
 
 func cell_at(p: Vector2) -> Vector2i:
 	return Vector2i((p / TILE).floor())
@@ -35,7 +45,12 @@ func ground(cell: Vector2i) -> int:
 func obstacle(cell: Vector2i) -> int:
 	if edits.has(cell):
 		return int(edits[cell])
-	return 2 if noise.get_noise_2d(cell.x, cell.y) > 0.35 else 0
+	var value := noise.get_noise_2d(cell.x, cell.y)
+	if value > 0.35:
+		return 2
+	if value > 0.05 and posmod(hash(cell), 17) == 0:
+		return 4
+	return 0
 
 func refresh_chunks() -> void:
 	var next := chunk_at(cell_at(player))
@@ -93,22 +108,35 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		var cell := cell_at(target)
 		if event.button_index == MOUSE_BUTTON_LEFT:
+			var block := obstacle(cell)
+			if block == 0:
+				return
+			if block == 2:
+				inventory["stone"] += 1
+			elif block == 4:
+				inventory["wood"] += 3
+			elif block == 3:
+				inventory["wood"] += 2
 			edits[cell] = 0
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
 			var rect := Rect2(Vector2(cell) * TILE, Vector2(TILE,TILE))
 			if rect.grow(9).has_point(player) or ground(cell) == 0 or obstacle(cell) != 0:
 				return
+			if inventory["wood"] < 2:
+				return
+			inventory["wood"] -= 2
 			edits[cell] = 3
 		else:
 			return
 		dirty = true
+		update_hud()
 		queue_redraw()
 
 func save_world() -> void:
 	var file := FileAccess.open(SAVE, FileAccess.WRITE)
 	if file == null:
 		return
-	file.store_var({"version": 1, "player": player, "edits": edits})
+	file.store_var({"version": 1, "player": player, "edits": edits, "inventory": inventory})
 	file.close()
 	dirty = false
 
@@ -122,6 +150,11 @@ func load_world() -> void:
 	if data is Dictionary and data.get("version") == 1:
 		if data.get("player") is Vector2:
 			player = data["player"]
+		if data.get("inventory") is Dictionary:
+			for item in inventory.keys():
+				var count: Variant = data["inventory"].get(item, 0)
+				if count is int and count >= 0:
+					inventory[item] = count
 		if data.get("edits") is Dictionary:
 			for key in data["edits"]:
 				var value: Variant = data["edits"][key]
@@ -140,4 +173,5 @@ func _draw() -> void:
 			match obstacle(cell):
 				2: draw_rect(rect.grow(-3), Color("#858b8b"))
 				3: draw_rect(rect.grow(-1), Color("#96633d"))
+				4: draw_circle(rect.get_center(), 13.0, Color("#285c32"))
 	draw_circle(player, 10.0, Color("#f6dfaa"))
