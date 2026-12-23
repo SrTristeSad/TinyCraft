@@ -11,10 +11,12 @@ var edits: Dictionary = {}
 var player := Vector2(16, 16)
 var camera := Camera2D.new()
 var center := Vector2i(999999, 999999)
-var inventory: Dictionary = {"wood": 0, "stone": 0, "axe": 0, "pickaxe": 0}
+var inventory = preload("res://inventory.gd").new()
 var hud := Label.new()
 var selected := 0
-var slots: Array[String] = ["wood", "stone", "axe", "pickaxe", "", "", "", "", ""]
+var bag := GridContainer.new()
+var bag_buttons: Array[Button] = []
+var source_slot := -1
 var hotbar := HBoxContainer.new()
 var buttons: Array[Button] = []
 var dirty := false
@@ -48,6 +50,25 @@ func _ready() -> void:
 		buttons.append(button)
 	hotbar.offset_left = -304
 	hotbar.offset_right = 304
+	root.add_child(bag)
+	bag.columns = 9
+	bag.position = Vector2(16, 100)
+	for i in range(36):
+		var b := Button.new()
+		b.custom_minimum_size = Vector2(70, 48)
+		b.pressed.connect(move_slot.bind(i))
+		bag.add_child(b)
+		bag_buttons.append(b)
+	bag.hide()
+	update_hud()
+
+func move_slot(index: int) -> void:
+	if source_slot < 0:
+		source_slot = index
+	else:
+		inventory.transfer(source_slot, index)
+		source_slot = -1
+		dirty = true
 	update_hud()
 
 func select_slot(index: int) -> void:
@@ -55,21 +76,29 @@ func select_slot(index: int) -> void:
 	update_hud()
 
 func craft(item: String) -> void:
-	if inventory[item] > 0 or inventory["wood"] < 2 or inventory["stone"] < 3:
+	if inventory.count(item) > 0 or inventory.count("wood") < 2 or inventory.count("stone") < 3:
 		return
-	inventory["wood"] -= 2
-	inventory["stone"] -= 3
-	inventory[item] += 1
+	var backup: Array = inventory.slots.duplicate(true)
+	inventory.remove("wood", 2)
+	inventory.remove("stone", 3)
+	if not inventory.add(item, 1):
+		inventory.slots.assign(backup)
+		return
 	dirty = true
 	update_hud()
 
+func slot_text(i: int) -> String:
+	var slot: Dictionary = inventory.slots[i]
+	return "-" if slot.is_empty() else "%s %d" % [slot["item"], slot["count"]]
+
 func update_hud() -> void:
 	for i in range(buttons.size()):
-		var item := slots[i]
-		buttons[i].text = "%d\n%s" % [i + 1, "-" if item.is_empty() else "%s %d" % [item, inventory[item]]]
+		buttons[i].text = "%d\n%s" % [i + 1, slot_text(i)]
 		buttons[i].modulate = Color.WHITE if i == selected else Color(0.7, 0.7, 0.7)
-
-	hud.text = "Madeira: %d | Pedra: %d\nEsquerdo: coletar | Direito: construir (2 madeira) | Z: machado | X: picareta" % [inventory["wood"], inventory["stone"]]
+	for i in range(bag_buttons.size()):
+		bag_buttons[i].text = slot_text(i)
+		bag_buttons[i].modulate = Color.YELLOW if i == source_slot else Color.WHITE
+	hud.text = "Madeira: %d | Pedra: %d | E: inventario | Z/X: fabricar" % [inventory.count("wood"), inventory.count("stone")]
 
 func cell_at(p: Vector2) -> Vector2i:
 	return Vector2i((p / TILE).floor())
@@ -143,11 +172,15 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode >= KEY_1 and event.keycode <= KEY_9:
 			select_slot(event.keycode - KEY_1)
+		elif event.keycode == KEY_E:
+			bag.visible = not bag.visible
+			source_slot = -1
+			update_hud()
 		elif event.keycode == KEY_Z:
 			craft("axe")
 		elif event.keycode == KEY_X:
 			craft("pickaxe")
-	if event is InputEventMouseButton and event.pressed:
+	if event is InputEventMouseButton and event.pressed and not bag.visible:
 		var target := get_global_mouse_position()
 		if player.distance_to(target) > REACH:
 			return
@@ -157,19 +190,21 @@ func _unhandled_input(event: InputEvent) -> void:
 			if block == 0:
 				return
 			if block == 2:
-				inventory["stone"] += 2 if slots[selected] == "pickaxe" and inventory["pickaxe"] > 0 else 1
+				if not inventory.add("stone", 2 if inventory.slots[selected].get("item") == "pickaxe" else 1):
+					return
 			elif block == 4:
-				inventory["wood"] += 5 if slots[selected] == "axe" and inventory["axe"] > 0 else 3
+				if not inventory.add("wood", 5 if inventory.slots[selected].get("item") == "axe" else 3):
+					return
 			elif block == 3:
-				inventory["wood"] += 2
+				if not inventory.add("wood", 2):
+					return
 			edits[cell] = 0
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
 			var rect := Rect2(Vector2(cell) * TILE, Vector2(TILE,TILE))
 			if rect.grow(9).has_point(player) or ground(cell) == 0 or obstacle(cell) != 0:
 				return
-			if inventory["wood"] < 2:
+			if not inventory.remove("wood", 2):
 				return
-			inventory["wood"] -= 2
 			edits[cell] = 3
 		else:
 			return
@@ -181,7 +216,7 @@ func save_world() -> void:
 	var file := FileAccess.open(SAVE, FileAccess.WRITE)
 	if file == null:
 		return
-	file.store_var({"version": 1, "player": player, "edits": edits, "inventory": inventory})
+	file.store_var({"version": 1, "player": player, "edits": edits, "inventory_slots": inventory.slots})
 	file.close()
 	dirty = false
 
@@ -195,11 +230,19 @@ func load_world() -> void:
 	if data is Dictionary and data.get("version") == 1:
 		if data.get("player") is Vector2:
 			player = data["player"]
-		if data.get("inventory") is Dictionary:
-			for item in inventory.keys():
-				var count: Variant = data["inventory"].get(item, 0)
-				if count is int and count >= 0:
-					inventory[item] = count
+		if data.get("inventory_slots") is Array:
+			var saved: Array = data["inventory_slots"]
+			for i in range(mini(saved.size(), 36)):
+				if saved[i] is Dictionary:
+					var item: Variant = saved[i].get("item")
+					var amount: Variant = saved[i].get("count")
+					if item is String and item in ["wood", "stone", "axe", "pickaxe"] and amount is int and amount > 0 and amount <= inventory.limit(item):
+						inventory.slots[i] = {"item": item, "count": amount}
+		elif data.get("inventory") is Dictionary:
+			for item in ["wood", "stone", "axe", "pickaxe"]:
+				var amount: Variant = data["inventory"].get(item, 0)
+				if amount is int and amount > 0:
+					inventory.add(item, mini(amount, inventory.capacity(item)))
 		if data.get("edits") is Dictionary:
 			for key in data["edits"]:
 				var value: Variant = data["edits"][key]
