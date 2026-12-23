@@ -11,8 +11,12 @@ var edits: Dictionary = {}
 var player := Vector2(16, 16)
 var camera := Camera2D.new()
 var center := Vector2i(999999, 999999)
-var inventory: Dictionary = {"wood": 0, "stone": 0}
+var inventory: Dictionary = {"wood": 0, "stone": 0, "axe": 0, "pickaxe": 0}
 var hud := Label.new()
+var selected := 0
+var slots: Array[String] = ["wood", "stone", "axe", "pickaxe", "", "", "", "", ""]
+var hotbar := HBoxContainer.new()
+var buttons: Array[Button] = []
 var dirty := false
 var save_elapsed := 0.0
 
@@ -28,10 +32,44 @@ func _ready() -> void:
 	add_child(overlay)
 	overlay.add_child(hud)
 	hud.position = Vector2(16, 16)
+	var root := Control.new()
+	overlay.add_child(root)
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(hotbar)
+	hotbar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	hotbar.offset_top = -72
+	hotbar.offset_bottom = -12
+	for i in range(9):
+		var button := Button.new()
+		button.custom_minimum_size = Vector2(64, 56)
+		button.pressed.connect(select_slot.bind(i))
+		hotbar.add_child(button)
+		buttons.append(button)
+	hotbar.offset_left = -304
+	hotbar.offset_right = 304
+	update_hud()
+
+func select_slot(index: int) -> void:
+	selected = index
+	update_hud()
+
+func craft(item: String) -> void:
+	if inventory[item] > 0 or inventory["wood"] < 2 or inventory["stone"] < 3:
+		return
+	inventory["wood"] -= 2
+	inventory["stone"] -= 3
+	inventory[item] += 1
+	dirty = true
 	update_hud()
 
 func update_hud() -> void:
-	hud.text = "Madeira: %d | Pedra: %d\nEsquerdo: coletar | Direito: construir (2 madeira)" % [inventory["wood"], inventory["stone"]]
+	for i in range(buttons.size()):
+		var item := slots[i]
+		buttons[i].text = "%d\n%s" % [i + 1, "-" if item.is_empty() else "%s %d" % [item, inventory[item]]]
+		buttons[i].modulate = Color.WHITE if i == selected else Color(0.7, 0.7, 0.7)
+
+	hud.text = "Madeira: %d | Pedra: %d\nEsquerdo: coletar | Direito: construir (2 madeira) | Z: machado | X: picareta" % [inventory["wood"], inventory["stone"]]
 
 func cell_at(p: Vector2) -> Vector2i:
 	return Vector2i((p / TILE).floor())
@@ -102,6 +140,13 @@ func _physics_process(delta: float) -> void:
 			save_world()
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode >= KEY_1 and event.keycode <= KEY_9:
+			select_slot(event.keycode - KEY_1)
+		elif event.keycode == KEY_Z:
+			craft("axe")
+		elif event.keycode == KEY_X:
+			craft("pickaxe")
 	if event is InputEventMouseButton and event.pressed:
 		var target := get_global_mouse_position()
 		if player.distance_to(target) > REACH:
@@ -112,9 +157,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if block == 0:
 				return
 			if block == 2:
-				inventory["stone"] += 1
+				inventory["stone"] += 2 if slots[selected] == "pickaxe" and inventory["pickaxe"] > 0 else 1
 			elif block == 4:
-				inventory["wood"] += 3
+				inventory["wood"] += 5 if slots[selected] == "axe" and inventory["axe"] > 0 else 3
 			elif block == 3:
 				inventory["wood"] += 2
 			edits[cell] = 0
